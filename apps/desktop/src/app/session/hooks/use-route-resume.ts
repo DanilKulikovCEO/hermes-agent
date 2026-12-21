@@ -763,7 +763,6 @@ export function useRouteResume({
     activeSessionIdRef,
     creatingSessionRef,
     currentView,
-    gatewayState,
     resumeSession,
     routeOwner,
     routedSessionId,
