@@ -262,7 +262,15 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   if (sessionId && controlEntry && hasControlContent) {
     sections.push({
       key: 'session-control',
-      node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionBusy={busy} sessionId={sessionId} />
+      node: (
+        <SessionControlSections
+          draftKey={storedSessionId ?? sessionId}
+          entry={controlEntry}
+          onSubmit={onSubmit}
+          sessionBusy={busy}
+          sessionId={sessionId}
+        />
+      )
     })
   }
 

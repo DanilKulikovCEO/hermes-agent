@@ -11,6 +11,8 @@ import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
+  /** The chat's stored session id: open goal dialogs outlive a runtime rebind under it. */
+  draftKey?: string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
@@ -19,6 +21,7 @@ export interface SessionControlSectionsProps {
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
+  draftKey,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -85,6 +88,7 @@ export const SessionControlSections = memo(function SessionControlSections({
       )}
       {snapshot?.goal && (
         <SessionControlGoalSection
+          draftKey={draftKey ?? sessionId}
           goal={snapshot.goal}
           key={sessionId}
           onFeedback={handleFeedback}
