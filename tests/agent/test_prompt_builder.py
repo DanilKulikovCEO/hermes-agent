@@ -277,6 +277,38 @@ class TestBuildSkillsSystemPrompt:
         assert result.count("- search") == 1
 
 
+    def test_concurrent_turns_share_one_fresh_skills_walk(self, monkeypatch, tmp_path):
+        """Turns arriving together walk the skills tree about twice, not once each, and a skill written
+        before a call is always in that call's manifest (a shared walk started after the call asked)."""
+        import os
+        import threading
+        import time
+
+        from agent import prompt_builder as pb
+
+        skills = tmp_path / "skills"
+        (skills / "a").mkdir(parents=True)
+        (skills / "a" / "SKILL.md").write_text("---\nname: a\n---\n")
+        real_walk, walks = pb.os.walk, []
+
+        def slow_walk(*args, **kwargs):  # a busy gateway: every walk takes a while
+            walks.append(1)
+            time.sleep(0.3)  # health: allow HX013 -- the slow walk IS the condition: callers must overlap it
+            return real_walk(*args, **kwargs)
+
+        monkeypatch.setattr(pb.os, "walk", slow_walk)
+        results: list = []
+        threads = [threading.Thread(target=lambda: results.append(pb._build_skills_manifest(skills))) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert len(results) == 8 and all(os.path.join("a", "SKILL.md") in r for r in results)
+        assert len(walks) <= 2, f"{len(walks)} walks for 8 concurrent callers"
+        (skills / "b").mkdir()
+        (skills / "b" / "SKILL.md").write_text("---\nname: b\n---\n")
+        assert os.path.join("b", "SKILL.md") in pb._build_skills_manifest(skills)
+
     def test_compact_categories_demote_nested_and_miss_cache_separately(
         self, monkeypatch, tmp_path
     ):

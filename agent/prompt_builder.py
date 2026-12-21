@@ -12,6 +12,7 @@ import queue
 import re
 import sys
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -1109,6 +1110,7 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
         _SKILLS_PROMPT_CACHE.clear()
     with _MANIFEST_DIGESTS_LOCK:
         _MANIFEST_DIGESTS.clear()
+        _MANIFEST_SCANS.clear()
     try:
         if clear_snapshot:
             _skills_prompt_snapshot_path().unlink(missing_ok=True)
@@ -1147,8 +1149,31 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     return version
 
 
+# Last finished walk per root: ``root -> (lock, [started_at, manifest])``. Every turn walks the skills tree (one
+# syscall per dir and file), and on a busy gateway N turns arriving together each walked it, every syscall a GIL
+# handoff. One walk per root runs at a time, and a caller reuses a walk that STARTED after it asked, so it never
+# sees an older tree than its own walk would have.
+_MANIFEST_SCANS: OrderedDict[str, tuple[threading.Lock, list]] = OrderedDict()
+
+
 def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md (concurrent callers share one fresh walk)."""
+    asked, key = time.monotonic(), str(skills_dir)
+    with _MANIFEST_DIGESTS_LOCK:
+        lock, last = _MANIFEST_SCANS.get(key) or _MANIFEST_SCANS.setdefault(key, (threading.Lock(), [None, None]))
+        _MANIFEST_SCANS.move_to_end(key)
+        while len(_MANIFEST_SCANS) > _MANIFEST_DIGESTS_MAX:
+            _MANIFEST_SCANS.popitem(last=False)
+    with lock:
+        if last[0] is not None and last[0] > asked:
+            return dict(last[1])
+        started = time.monotonic()
+        manifest = _walk_skills_manifest(skills_dir)
+        last[:] = [started, manifest]
+        return dict(manifest)
+
+
+def _walk_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
