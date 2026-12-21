@@ -11,8 +11,8 @@ import { SessionControlHeartbeatSection } from './session-control-heartbeat'
 import { SessionControlLoopSection } from './session-control-loop'
 
 export interface SessionControlSectionsProps {
-  /** The chat's stored session id: open goal dialogs outlive a runtime rebind under it. */
-  draftKey?: null | string
+  /** The chat's owner key (`sessionOwnerKey`): goal dialogs open under it, above this transient card. */
+  ownerKey?: null | string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
@@ -21,7 +21,7 @@ export interface SessionControlSectionsProps {
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
-  draftKey,
+  ownerKey,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -88,11 +88,11 @@ export const SessionControlSections = memo(function SessionControlSections({
       )}
       {snapshot?.goal && (
         <SessionControlGoalSection
-          draftKey={draftKey ?? sessionId}
           goal={snapshot.goal}
           key={sessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
+          ownerKey={ownerKey ?? sessionId}
           pendingAction={entry.pendingAction}
           // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
           // holds now, so it never counts as idle: no one-click clear on what could be stale data.

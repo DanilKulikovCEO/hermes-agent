@@ -40,6 +40,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
+import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
@@ -144,6 +145,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+  const goalOwnerKey = useGoalDialogOwner(storedSessionId, sessionId).ownerKey
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -264,9 +266,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       key: 'session-control',
       node: (
         <SessionControlSections
-          draftKey={storedSessionId}
           entry={controlEntry}
           onSubmit={onSubmit}
+          ownerKey={goalOwnerKey}
           sessionBusy={busy}
           sessionId={sessionId}
         />
@@ -377,7 +379,11 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
   return (
-    <StatusTray outputs={previewRows.length > 0} scrolledUp={scrolledUp} sections={sections} sessionId={sessionId} />
+    <>
+      {/* Above the transient goal card: its dialogs stay open while the runtime is unbound. */}
+      <GoalDialogsHost runtimeId={sessionId} storedSessionId={storedSessionId} />
+      <StatusTray outputs={previewRows.length > 0} scrolledUp={scrolledUp} sections={sections} sessionId={sessionId} />
+    </>
   )
 }
 
