@@ -2684,12 +2684,19 @@ def _adopt_if_parent_rotated(
     return messages, _existing_sp
 
 
-def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: list) -> Optional[list]:
+def _adopt_grown_durable_parent(
+    agent: Any, lease: _CompressionLease, messages: list, verbatim_tail: Optional[list] = None,
+) -> Optional[list]:
     """Return the durable parent transcript when it outgrew the in-memory snapshot.
     Rotation only (in-place never loses rows). The snapshot predates the lease: if durable grew, a writer
     committed a turn — ADOPT it (aborting wedged busy sessions forever). Length check only: in-memory edits of
     past turns are legal. Adoption advances ``lease.watermark`` to the snapshot's newest row, so publication
-    clones only rows the snapshot does not already carry."""
+    clones only rows the snapshot does not already carry.
+
+    A partial ``/compress here N`` hands the head as ``messages`` and the kept tail separately as
+    ``verbatim_tail``; the durable parent already holds both, so compare growth against that transfer
+    boundary instead of mistaking the kept tail for a concurrent write.
+    """
     if lease.db is None or not lease.sid:
         return None
     if lease.store is not None:
@@ -2699,8 +2706,9 @@ def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: 
         durable_loader = getattr(type(lease.db), "get_messages_as_conversation", None)
         if not callable(durable_loader):
             return None
+    boundary_len = len(messages) + len(verbatim_tail or ())
     durable_parent = durable_loader(lease.db, lease.sid)
-    if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
+    if not (isinstance(durable_parent, list) and len(durable_parent) > boundary_len):
         return None
     # In-memory carries this turn's un-persisted user tail; flush it via the normal
     # rotation-boundary path before adopting, else skip adoption (would drop input).
@@ -2727,11 +2735,24 @@ def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: 
         return None
     # Re-read after the flush so the adopted snapshot carries the just-persisted tail.
     durable_parent = durable_loader(lease.db, lease.sid, include_row_ids=True)
-    if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
+    if not (isinstance(durable_parent, list) and len(durable_parent) > boundary_len):
         return None
     adopted_row_ids = [rid for m in durable_parent if isinstance(rid := m.pop("_row_id", None), int)]
     if lease.watermark is not None and adopted_row_ids:
         lease.watermark = max(lease.watermark, *adopted_row_ids)
+    if verbatim_tail:
+        # In partial compression the caller already owns the kept tail; never hand it to the
+        # summarizer through adoption. Anything beyond the head+tail transfer boundary is a
+        # concurrent parent append: append it whole after the tail, one assembly path, in order.
+        growth = durable_parent[boundary_len:]
+        if not growth:
+            return None
+        verbatim_tail.extend(growth)
+        logger.info(
+            "compression: session=%s grew before lease (%d → %d msgs); appending %d parent row(s) after verbatim tail",
+            lease.sid, len(messages), len(durable_parent), len(growth),
+        )
+        return None
     logger.info(
         "compression: session=%s grew before lease (%d → %d msgs); adopting durable snapshot", lease.sid, len(messages),
         len(durable_parent),
@@ -3556,6 +3577,8 @@ def _commit_compaction(
                 if verbatim_tail:
                     # Publish the kept exchanges with the head, as the in-place branch stores them: the
                     # gateway no longer rewrites a published child, so a head-only handoff loses the tail.
+                    # The caller's tail (plus any concurrent parent rows beyond its boundary) is appended
+                    # whole once, in order; the compressor never sees it in partial rotation.
                     compressed = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                 _publish_rotated_compaction(
                     agent, messages, compressed, new_system_prompt=new_system_prompt, lease=lease,
@@ -3642,6 +3665,7 @@ def _run_summary_phase(
     approx_tokens: Optional[int], focus_topic: Optional[str], force: bool, bypass_cooldown: bool,
     commit_fence: Optional[CompressionCommitFence], hard_cancel_event: Any, system_message: str,
     attempt: _Attempt, lifecycle: CompactionLifecycle, fresh_summary: bool = False,
+    verbatim_tail: Optional[list] = None,
 ) -> _SummaryPhase:
     """Adopt a grown durable parent, gather memory context and run the summarizer.
     A hard cancel restores the compressor snapshot + live list, records a stall backoff while the lease is
@@ -3659,7 +3683,7 @@ def _run_summary_phase(
     try:
         lease.start_refresher()
         if not in_place:
-            _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages)
+            _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages, verbatim_tail)
             if _adopted_parent is not None:
                 messages = _adopted_parent
                 pre_msg_count = len(messages)
@@ -4001,6 +4025,7 @@ def compress_context(
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         commit_fence=commit_fence, hard_cancel_event=_hard_cancel_event, system_message=system_message, attempt=attempt,
         lifecycle=lifecycle, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
+        verbatim_tail=verbatim_tail,
     )
     if phase.abort_prompt is not None:
         return phase.messages, phase.abort_prompt
