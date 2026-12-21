@@ -15,7 +15,7 @@ verbatim and gets it duplicated inside a summary of everything.
 
 The check cannot be fixed by inspecting the lists: "intentional head subset" and "a writer
 committed a row" are the same shape, because in-memory edits of past turns are legal. The caller's
-intent therefore has to be explicit (``partial_head=True``), and the guard must stand down.
+kept tail defines the boundary beyond which new durable rows must be preserved.
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ def test_partial_head_reaches_summarizer_unadopted(tmp_path: Path) -> None:
     agent.context_compressor.compress.side_effect = _recording_compress
 
     agent._compress_context(
-        head, "sys", approx_tokens=120_000, force=True, partial_head=True
+        head, "sys", approx_tokens=120_000, force=True, partial_tail=tail
     )
 
     assert len(seen) == 1, f"expected exactly one summarizer call, got {len(seen)}"
@@ -127,25 +127,78 @@ def test_partial_head_reaches_summarizer_unadopted(tmp_path: Path) -> None:
 
 
 def test_partial_head_rejoin_does_not_duplicate_tail(tmp_path: Path) -> None:
-    """End-to-end: the kept tail must appear exactly once after the caller's rejoin.
+    """End-to-end: the kept tail must appear exactly once in the rotated result.
 
     This is the user-visible failure. Once the head is replaced by the full transcript, the
     summary already covers the tail, and ``rejoin_compressed_head_and_tail`` appends it again.
     """
-    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
-
     db = SessionDB(db_path=tmp_path / "state.db")
     session_id = "PARTIAL_HEAD_REJOIN"
     full = _seed_six_message_session(db, session_id)
     head, tail = full[:2], full[2:]
 
     agent = _build_agent_with_db(db, session_id)
-    compressed, _ = agent._compress_context(
-        head, "sys", approx_tokens=120_000, force=True, partial_head=True
+    rejoined, _ = agent._compress_context(
+        head, "sys", approx_tokens=120_000, force=True, partial_tail=tail
     )
-    rejoined = rejoin_compressed_head_and_tail(compressed, tail)
 
     assert _contents(rejoined).count("q3") == 1, (
         "The verbatim tail must be re-appended exactly once; summarizing it via durable-parent "
         f"adoption duplicates it (#71991). Got {_contents(rejoined)!r}"
     )
+
+
+def test_partial_rotation_keeps_growth_once_after_cancel_and_retry(tmp_path: Path) -> None:
+    from agent.conversation_compression import CompressionCommitFence
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    parent = "PARTIAL_RETRY"
+    full = _seed_six_message_session(db, parent)
+    head, tail = full[:2], full[2:]
+    agent = _build_agent_with_db(db, parent)
+    db.append_message(parent, "user", "late question")
+    fence = CompressionCommitFence()
+
+    def cancel_during_summary(rows, **kwargs):
+        assert _contents(rows) == ["q1", "a1"]
+        assert fence.cancel_before_commit()
+        return agent.context_compressor.compress.return_value
+
+    agent.context_compressor.compress.side_effect = cancel_during_summary
+    agent._compress_context(head, "sys", force=True, partial_tail=tail, commit_fence=fence)
+    assert agent.session_id == parent
+    assert _contents(tail) == ["q2", "a2", "q3", "a3"]
+
+    db.append_message(parent, "assistant", "late answer")
+    agent.context_compressor.compress.side_effect = None
+    result, _ = agent._compress_context(head, "sys", force=True, partial_tail=tail)
+    assert agent.session_id != parent
+    assert _contents(agent.context_compressor.compress.call_args.args[0]) == ["q1", "a1"]
+    child = db.get_messages_as_conversation(agent.session_id)
+    resumed, _ = db.get_resume_conversations(agent.session_id)
+    for rows in (child, resumed, result):
+        text = "\n".join(_contents(rows))
+        assert text.count("late question") == 1
+        assert text.count("late answer") == 1
+        assert text.count("q3") == 1
+        assert text.endswith("q2\na2\nq3\na3\nlate question\nlate answer")
+
+
+def test_partial_rotation_does_not_duplicate_post_watermark_append(tmp_path: Path, monkeypatch) -> None:
+    db = SessionDB(db_path=tmp_path / "state.db")
+    parent = "PARTIAL_WATERMARK"
+    full = _seed_six_message_session(db, parent)
+    agent = _build_agent_with_db(db, parent)
+    watermark = db.get_active_message_watermark
+
+    def append_after_snapshot(session_id):
+        cutoff = watermark(session_id)
+        monkeypatch.setattr(db, "get_active_message_watermark", watermark)
+        db.append_message(parent, "user", "concurrent turn")
+        return cutoff
+
+    monkeypatch.setattr(db, "get_active_message_watermark", append_after_snapshot)
+    agent._compress_context(full[:2], "sys", force=True, partial_tail=full[2:])
+    assert agent.session_id != parent
+    child = db.get_messages_as_conversation(agent.session_id)
+    assert _contents(child).count("concurrent turn") == 1

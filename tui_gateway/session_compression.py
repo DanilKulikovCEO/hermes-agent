@@ -231,7 +231,7 @@ def _compress_session_history(
     if not tail:
         # Degenerate split (nothing to summarize, or no user turn to keep): fall back to FULL compression
         # like the CLI/gateway callers, and clear ``partial`` so the head handed to _compress_context is the
-        # whole transcript — otherwise partial_head would suppress adoption for a genuine full compress.
+        # whole transcript — otherwise a nonempty tail would suppress adoption for a genuine full compress.
         partial = False
         head = history
     if approx_tokens is None:
@@ -249,9 +249,10 @@ def _compress_session_history(
     # caller of this helper is a manual /compress path (session.compress RPC, slash compress/compact,
     # slash-worker mirror) — auto-compaction runs inside the agent loop, not here.
     try:
+        parent_id = getattr(agent, "session_id", None)
         compressed, _ = agent._compress_context(
             head, None, approx_tokens=approx_tokens, focus_topic=focus_topic or None, force=True,
-            defer_context_engine_notification=True, partial_head=partial,
+            defer_context_engine_notification=True, partial_tail=tail,
         )
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
@@ -264,7 +265,7 @@ def _compress_session_history(
         # No boundary committed; discard the pending deferred notification (exactly-once, no-op safe).
         finalize_context_engine_compression_notification(agent, committed=False)
         raise CompressionLockHeld(_lock_skipped if isinstance(_lock_skipped, str) else None)
-    if tail:
+    if tail and getattr(agent, "session_id", None) == parent_id:
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
     with session["history_lock"]:
         if int(session.get("history_version", 0)) != history_version:

@@ -577,16 +577,17 @@ class GatewaySessionCommandsMixin:
                 return t("gateway.compress.nothing_to_do")
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
+            parent_id = getattr(tmp_agent, "session_id", None)
             compressed, _ = await self._run_in_executor_with_context(
                 lambda: tmp_agent._compress_context(
                     head, "", approx_tokens=approx_tokens, focus_topic=focus_topic, force=True,
-                    defer_context_engine_notification=True, partial_head=partial))
+                    defer_context_engine_notification=True, partial_tail=tail))
             # A held compression lock returns unchanged; say so instead of the misleading no-op text.
             _lock_skipped = getattr(tmp_agent, "_compression_skipped_due_to_lock", None)
             if _lock_skipped is True or isinstance(_lock_skipped, str):
                 from agent.manual_compression_feedback import describe_compression_lock_skip
                 return describe_compression_lock_skip(_lock_skipped)
-            if partial and tail:
+            if tail and getattr(tmp_agent, "session_id", None) == parent_id:
                 compressed = rejoin_compressed_head_and_tail(compressed, tail)
             await self._persist_manual_compression(tmp_agent, session_entry, source, compressed)
             finalize_context_engine_compression_notification(tmp_agent, committed=True)

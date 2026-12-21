@@ -1110,9 +1110,10 @@ class CLISessionMixin:
                 # Passing _cached_system_prompt caused duplication because _build_system_prompt appends
                 # system_message to prompt_parts which already contain the agent identity — resulting in the
                 # identity block appearing twice (issue #15281).
+                parent_id = getattr(self.agent, "session_id", None)
                 compressed, _ = self.agent._compress_context(
                     head, None, approx_tokens=approx_tokens, focus_topic=focus_topic or None,
-                    force=True, defer_context_engine_notification=True, partial_head=partial)
+                    force=True, defer_context_engine_notification=True, partial_tail=tail)
 
                 # Unchanged because a concurrent compression lock is held: say so instead of
                 # the misleading "No changes" no-op text. Type-pinned check (is True / str) —
@@ -1128,7 +1129,7 @@ class CLISessionMixin:
                     finalize_context_engine_compression_notification(self.agent, committed=False)
                     return
 
-                if partial and tail:
+                if tail and getattr(self.agent, "session_id", None) == parent_id:
                     compressed = rejoin_compressed_head_and_tail(compressed, tail)
                 self.conversation_history = compressed
                 # _compress_context ends the old session and creates a child session on the
