@@ -30,7 +30,12 @@ import { markSelectionRestore } from '@/store/session-states'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
-import { MAX_RESUME_RETRIES, type ResumeAttemptOptions, resumeRetryDelayMs } from './use-session-actions/resume-latches'
+import {
+  MAX_RESUME_RETRIES,
+  noteManualResumeRetry,
+  type ResumeAttemptOptions,
+  resumeRetryDelayMs
+} from './use-session-actions/resume-latches'
 
 interface RouteResumeOptions {
   activeSessionId: string | null
@@ -231,7 +236,10 @@ export function retryManualRouteResume(
     ? (secondaryWindowOwnerRoute() ?? hashOwner ?? relayedWindowOwnerRoute() ?? undefined)
     : (hashOwner ?? undefined)
 
-  // A manual Retry never waits behind the request it is retrying.
+  // A manual Retry never waits behind the request it is retrying, and restarts
+  // the automatic stall schedule from this click.
+  noteManualResumeRetry(sessionId)
+
   if (browserWindowOwner) {
     void resumeSession(sessionId, true, browserWindowOwner, { fresh: true })
   } else {
@@ -767,7 +775,6 @@ export function useRouteResume({
     activeSessionIdRef,
     creatingSessionRef,
     currentView,
-    gatewayState,
     resumeExhaustedSessionId,
     resumeFailedSessionId,
     resumeSession,
