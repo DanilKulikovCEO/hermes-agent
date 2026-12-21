@@ -1526,7 +1526,7 @@ export function useVoiceLiveConversation({
       }
 
       ledger.unmark(handOffs.unheardSentences())
-      handOffs.dropRecords()
+      handOffs.dropUnheard()
       session.dropQueuedSpeech?.()
 
       if (!handOffs.paused) {
